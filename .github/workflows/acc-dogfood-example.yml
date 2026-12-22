@@ -1,0 +1,42 @@
+name: ACC dogfood
+on:
+  workflow_dispatch:
+  workflow_call:
+    secrets:
+      ACC_TOKEN:
+        required: true
+permissions:
+  contents: read
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            architecture: amd64
+            url: ${{ vars.ACC_LINUX_AMD64_URL }}
+            sha256: ${{ vars.ACC_LINUX_AMD64_SHA256 }}
+          - runner: ubuntu-24.04-arm
+            architecture: arm64
+            url: ${{ vars.ACC_LINUX_ARM64_URL }}
+            sha256: ${{ vars.ACC_LINUX_ARM64_SHA256 }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: ./
+        with:
+          url: ${{ matrix.url }}
+          sha256: ${{ matrix.sha256 }}
+          architecture: ${{ matrix.architecture }}
+      - run: acc --version
+      - name: Check access without logging response data
+        env:
+          ACC_API_URL: ${{ vars.ACC_API_URL }}
+          ACC_ORG_ID: ${{ vars.ACC_ORG_ID }}
+          ACC_PROJECT_ID: ${{ vars.ACC_PROJECT_ID }}
+          ACC_TOKEN: ${{ secrets.ACC_TOKEN }}
+        run: acc service list >/dev/null

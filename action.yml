@@ -1,0 +1,42 @@
+name: Set up ACC
+description: Install a checksum-pinned ACC release for subsequent steps
+inputs:
+  url:
+    description: HTTPS URL of the raw executable for this runner
+    required: true
+  sha256:
+    description: Trusted lowercase SHA-256 of that executable
+    required: true
+  architecture:
+    description: Expected runner architecture, amd64 or arm64
+    required: false
+    default: any
+runs:
+  using: composite
+  steps:
+    - name: Validate release inputs
+      shell: bash
+      env:
+        URL: ${{ inputs.url }}
+        SHA: ${{ inputs.sha256 }}
+        EXPECTED_ARCH: ${{ inputs.architecture }}
+      run: |
+        set -eu
+        [[ "$URL" == https://* && "$SHA" =~ ^[a-f0-9]{64}$ ]] || exit 1
+        case "$EXPECTED_ARCH" in
+          any) ;;
+          amd64) [[ "$RUNNER_ARCH" == X64 ]] || { echo 'ACC release architecture mismatch' >&2; exit 1; } ;;
+          arm64) [[ "$RUNNER_ARCH" == ARM64 ]] || { echo 'ACC release architecture mismatch' >&2; exit 1; } ;;
+          *) echo 'architecture must be amd64, arm64 or any' >&2; exit 1 ;;
+        esac
+    - name: Cache the pinned executable
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/acc-cache/${{ inputs.sha256 }}/acc
+        key: acc-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.sha256 }}
+    - name: Verify and install
+      shell: bash
+      env:
+        ACC_RELEASE_URL: ${{ inputs.url }}
+        ACC_SHA256: ${{ inputs.sha256 }}
+      run: bash "$GITHUB_ACTION_PATH/install.sh"
