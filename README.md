@@ -19,13 +19,10 @@ go build -o acc .
 # Standalone ACC commands
 ./acc version
 ./acc upgrade
-./acc auth login --token "$ACC_TOKEN"
+# Reads ACC_TOKEN from the environment and saves it for later commands
+./acc auth login
 ./acc auth status
 ./acc usage
-./acc sandbox list
-./acc sandbox create '{"image":"ubuntu:24.04"}'
-./acc sandbox get "$SANDBOX_ID"
-./acc sandbox stop "$SANDBOX_ID"
 ./acc skill install --agent codex
 # Install the bundled skill for every supported agent
 ./acc skill install --agent all
@@ -37,6 +34,8 @@ go build -o acc .
 | Bearer credential | ACC_TOKEN | --token (visible to process monitors) |
 | Organization | ACC_ORG_ID | --org |
 | Project | ACC_PROJECT_ID | --project |
+
+Sandbox commands do not work in v0.1.1 because the client does not send the project ID the API requires. Support is planned for v0.1.2.
 
 Place flags before `service` or after the action. A release may embed a public
 API origin. Source builds require an explicit endpoint. Only 127.0.0.1 can use
