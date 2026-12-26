@@ -75,7 +75,7 @@ bodies from diagnostics. Treat successful output as potentially sensitive.
 go test -p 2 ./...
 bash test-install.sh
 bash release.sh v0.1.0
-(cd dist && shasum -a 256 -c SHA256SUMS)
+(cd dist && sha256sum -c checksums.txt) # use shasum -a 256 -c checksums.txt on macOS
 python3 bench.py
 ```
 

@@ -104,6 +104,51 @@ func TestLoadingBeforeEOF(t *testing.T) {
 	}
 }
 
+func TestRunInExistingSandbox(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("ACC_ORG_ID", "org")
+	t.Setenv("ACC_PROJECT_ID", "project")
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var input struct {
+			Command []string `json:"command"`
+			Timeout int      `json:"timeout_seconds"`
+		}
+		if r.Method != "POST" || r.URL.Path != "/v1/sandboxes/env_a/exec" ||
+			r.URL.Query().Get("project_id") != "project" || r.Header.Get("X-ACC-Org") != "org" ||
+			r.Header.Get("Authorization") != "Bearer invalid" || json.NewDecoder(r.Body).Decode(&input) != nil ||
+			strings.Join(input.Command, "|") != "test|two words|--json" || input.Timeout != 60 {
+			t.Error("wrong sandbox command request")
+		}
+		switch calls.Load() {
+		case 1:
+			fmt.Fprint(w, `{"id":"op_a","environment_id":"env_a","state":"succeeded","exit_code":0,"output":"remote"}`)
+		case 2:
+			fmt.Fprint(w, `{"id":"op_b","environment_id":"env_a","state":"failed","exit_code":1}`)
+		case 3:
+			fmt.Fprint(w, `{"id":"op_c","environment_id":"different","state":"succeeded","exit_code":0}`)
+		default:
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, "private-detail")
+		}
+	}))
+	defer server.Close()
+
+	args := []string{"run", "--sandbox", "env_a", "--timeout", "60", "--", "test", "two words", "--json"}
+	if got := invoke(t, server.URL, true, args...); !strings.Contains(got, `"output":"remote"`) {
+		t.Fatal("missing remote output")
+	}
+	invoke(t, server.URL, false, args...)
+	invoke(t, server.URL, false, args...)
+	invoke(t, server.URL, false, args...)
+	invoke(t, server.URL, false, "run", "--sandbox", "env_a", "--commit", strings.Repeat("a", 40), "--", "test")
+	invoke(t, server.URL, false, "run", "--sandbox=", "--", "test")
+	if calls.Load() != 4 {
+		t.Fatalf("got %d remote calls, want four without retries or fallback", calls.Load())
+	}
+}
+
 func TestUsageErrorsAndRetry(t *testing.T) {
 	for _, status := range []int{401, 403, 200, 503} {
 		var calls atomic.Int32

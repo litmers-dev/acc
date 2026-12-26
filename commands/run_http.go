@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -132,7 +133,56 @@ func report(data []byte, out io.Writer, machine bool) (event, bool, error) {
 
 const maxTimeoutSeconds = int64((1<<63-1)/time.Second) - 60
 
-func (c *Client) run(body map[string]any, key string, out io.Writer, machine bool, timeout int) error {
+func (c *Client) runInSandbox(sandbox, project string, argv []string, out io.Writer, machine bool, timeout int) error {
+	client := *c
+	httpClient := *c.HTTP
+	httpClient.Timeout = time.Duration(timeout)*time.Second + time.Minute
+	client.HTTP = &httpClient
+	path := "/v1/sandboxes/" + sandbox + "/exec?" + url.Values{"project_id": {project}}.Encode()
+	payload := struct {
+		Command []string `json:"command"`
+		Timeout int      `json:"timeout_seconds"`
+	}{argv, timeout}
+	res, err := client.request("POST", path, payload, "", "application/json")
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	const maxReceipt = 8 << 20 // A 1 MiB output can grow up to sixfold when JSON-escaped.
+	raw, err := io.ReadAll(io.LimitReader(res.Body, maxReceipt+1))
+	var result struct {
+		Environment string `json:"environment_id"`
+		ID          string `json:"id"`
+		State       string `json:"state"`
+		Output      string `json:"output"`
+		Exit        *int   `json:"exit_code"`
+		Truncated   bool   `json:"truncated"`
+	}
+	if err != nil || len(raw) > maxReceipt || json.Unmarshal(raw, &result) != nil ||
+		result.Environment != sandbox || !idPattern.MatchString(result.ID) {
+		return errors.New("invalid sandbox run receipt")
+	}
+	if machine {
+		if err := json.NewEncoder(out).Encode(json.RawMessage(raw)); err != nil {
+			return err
+		}
+	} else {
+		if _, err := io.WriteString(out, result.Output); err != nil {
+			return err
+		}
+		if result.Truncated {
+			if _, err := fmt.Fprintln(out, "\nACC sandbox output truncated"); err != nil {
+				return err
+			}
+		}
+	}
+	if result.State != "succeeded" || result.Exit == nil || *result.Exit != 0 {
+		return errors.New("remote sandbox command did not succeed")
+	}
+	return nil
+}
+
+func (c *Client) run(body map[string]any, project, key string, out io.Writer, machine bool, timeout int) error {
 	if key == "" {
 		key = rand.Text()
 	}
@@ -158,7 +208,11 @@ func (c *Client) run(body map[string]any, key string, out io.Writer, machine boo
 	httpClient.Timeout = time.Duration(timeout)*time.Second + time.Minute
 	streamClient.HTTP = &httpClient
 	path := "/v1/runs/" + e.ID
-	stream, err := streamClient.request("GET", path+"/events", nil, "", "text/event-stream")
+	var scope string
+	if project != "" {
+		scope = "?" + url.Values{"project_id": {project}}.Encode()
+	}
+	stream, err := streamClient.request("GET", path+"/events"+scope, nil, "", "text/event-stream")
 	if err != nil {
 		return err
 	}
@@ -168,7 +222,7 @@ func (c *Client) run(body map[string]any, key string, out io.Writer, machine boo
 		return err
 	}
 	var result bytes.Buffer
-	if err := c.readJSON(path, nil, &result, true); err != nil {
+	if err := c.readJSON(path+scope, nil, &result, true); err != nil {
 		return err
 	}
 	_, done, err = report(result.Bytes(), out, machine)

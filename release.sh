@@ -17,5 +17,13 @@ for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
 done
 install -m 644 skill/SKILL.md dist/SKILL.md
 cd dist
-shasum -a 256 acc-{linux-amd64,linux-arm64,darwin-amd64,darwin-arm64} > checksums.txt
-shasum -a 256 SKILL.md >> checksums.txt
+if command -v sha256sum >/dev/null 2>&1; then
+  checksum() { sha256sum "$@"; }
+elif command -v shasum >/dev/null 2>&1; then
+  checksum() { shasum -a 256 "$@"; }
+else
+  echo 'A SHA-256 checksum utility is required (sha256sum or shasum)' >&2
+  exit 1
+fi
+checksum acc-{linux-amd64,linux-arm64,darwin-amd64,darwin-arm64} > checksums.txt
+checksum SKILL.md >> checksums.txt

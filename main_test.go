@@ -247,3 +247,58 @@ func TestPreviewCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDevCLI(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("ACC_TOKEN", "fixture")
+	t.Setenv("ACC_ORG_ID", "org")
+	t.Setenv("ACC_PROJECT_ID", "project")
+	type request struct {
+		Action, Framework string
+		Project           string `json:"project_id"`
+		Run               string `json:"run_id"`
+		Worktree          string
+		Port              int
+		TTL               int `json:"ttl_seconds"`
+	}
+	requests := make(chan request, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body request
+		if r.Method != "POST" || r.URL.Path != "/v1/acc/previews" || r.Header.Get("Authorization") != "Bearer fixture" ||
+			r.Header.Get("X-ACC-Org") != "org" || r.Header.Get("Idempotency-Key") == "" || json.NewDecoder(r.Body).Decode(&body) != nil {
+			t.Error("wrong remote preview request")
+		}
+		select {
+		case requests <- body:
+		default:
+			t.Error("unexpected extra preview request")
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+	t.Setenv("ACC_API_URL", server.URL)
+	for _, args := range [][]string{
+		{"dev", "run", "tree", "vite", "3000", "120"},
+		{"dev", "status", "run", "tree", "3000"},
+		{"dev", "stop", "run", "tree", "3000"},
+	} {
+		if code := run(args, nil, io.Discard, io.Discard); code != 0 {
+			t.Fatalf("dev exited %d for %v", code, args)
+		}
+	}
+	if code := run([]string{"dev", "run", "tree", "bash", "3000"}, nil, io.Discard, io.Discard); code == 0 {
+		t.Fatal("unsupported framework accepted")
+	}
+	if len(requests) != 3 {
+		t.Fatalf("got %d requests, want three", len(requests))
+	}
+	for _, action := range []string{"start", "status", "stop"} {
+		got := <-requests
+		if got.Action != action || got.Project != "project" || got.Run != "run" || got.Worktree != "tree" || got.Port != 3000 {
+			t.Fatalf("wrong request for %s: %+v", action, got)
+		}
+		if action == "start" && (got.Framework != "vite" || got.TTL != 120) {
+			t.Fatal("missing framework or TTL")
+		}
+	}
+}

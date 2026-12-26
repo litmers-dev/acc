@@ -18,6 +18,8 @@ const Help = `acc [--json] login [--api URL] (reads ACC_TOKEN)
 acc init --repository OWNER/REPO [--project ID] (creates .acc.json)
 acc run|build|script [--repository OWNER/REPO] [--commit SHA] [--idempotency-key KEY] -- COMMAND [ARG...]
   Executes the specified Git revision (default HEAD). Stream status and logs as NDJSON with --json.
+acc run --sandbox ID [--project ID] [--timeout 600] -- COMMAND [ARG...]
+  Execute argv in an existing remote ACC sandbox and return its result.
 acc preset launch --sandbox ID [--idempotency-key KEY] [--interval SECONDS] [--secret-ref REF] NAME
 acc preset status --sandbox ID RUN
 acc preset retry --sandbox ID --attempt CURRENT RUN
@@ -118,6 +120,7 @@ func execute(args []string, in io.Reader, out, diag io.Writer, machine bool, fac
 	fs.SetOutput(io.Discard)
 	var api, token, repository, project, commit, key, sandbox, profile string
 	var timeout, capKRW int
+	var sandboxRun bool
 	remote := kind == "run" || kind == "build" || kind == "script"
 	if kind != "init" {
 		fs.StringVar(&api, "api", "", "")
@@ -142,6 +145,12 @@ func execute(args []string, in io.Reader, out, diag io.Writer, machine bool, fac
 	}
 	if kind == "sync" {
 		fs.StringVar(&sandbox, "sandbox", "", "")
+	}
+	if kind == "run" {
+		fs.Func("sandbox", "", func(value string) error {
+			sandbox, sandboxRun = value, true
+			return nil
+		})
 	}
 	if fs.Parse(args) != nil || (!remote && kind != "sync" && fs.NArg() != 0) {
 		return errors.New("invalid arguments. See acc --help")
@@ -189,6 +198,15 @@ func execute(args []string, in io.Reader, out, diag io.Writer, machine bool, fac
 	if delimiter := slices.Index(args, "--"); delimiter < 0 || delimiter+1 != len(args)-fs.NArg() || fs.Arg(0) == "" {
 		return errors.New("use -- COMMAND [ARG...]")
 	}
+	if sandboxRun {
+		sandboxFlag := map[string]bool{"api": true, "project": true, "sandbox": true, "timeout": true}
+		incompatible := false
+		fs.Visit(func(f *flag.Flag) { incompatible = incompatible || !sandboxFlag[f.Name] })
+		if incompatible || !idPattern.MatchString(sandbox) || project == "" || timeout > 600 {
+			return errors.New("sandbox runs require a valid sandbox ID, project and timeout of 1–600 seconds. Git and resource flags are only for new runs")
+		}
+		return c.runInSandbox(sandbox, project, fs.Args(), out, machine, timeout)
+	}
 	if repository == "" {
 		repository = w.Repository
 	}
@@ -207,7 +225,7 @@ func execute(args []string, in io.Reader, out, diag io.Writer, machine bool, fac
 	}
 	body["source"] = map[string]string{"type": "git", "repository": repository, "commit_sha": commit}
 	body["command"] = fs.Args()
-	return c.run(body, key, out, machine, timeout)
+	return c.run(body, project, key, out, machine, timeout)
 }
 
 func initWorkspace(repository, project string, out io.Writer, machine bool) error {

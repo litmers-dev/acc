@@ -46,11 +46,16 @@ acc upgrade
 acc auth login [--api URL] (use ACC_TOKEN from a secret manager) | auth status
 acc preview start RUN TREE next|vite|fastapi PORT [TTL_SECONDS]
 acc preview status|stop RUN TREE PORT | preview operation ID
+acc dev RUN TREE next|vite|fastapi PORT [TTL_SECONDS]
+acc dev status|stop RUN TREE PORT | dev operation ID
+  Start or manage a remote dev preview in an existing ACC run.
 acc proxy start --browser chromium|ego-lite|auto [--session ID]
 acc proxy status|stop|detach [--session ID]
 acc proxy handoff --reason login|2fa|captcha|payment [--session ID]
 acc proxy browser import --browser chrome|edge|brave
 acc usage | sandbox list | sandbox create [OBJECT] | sandbox get ID | sandbox stop ID
+acc offload --repo OWNER/REPO --run-id ID [--tool TOOL] [--sha SHA] [--reuse] [--plan-only | --plan-id ID] [--wait] build|test
+  For approved BYOC use --region seoul --residency kr-only --quote-id ID --budget-micros N
 acc assistant create idle|always_on [PROJECT SESSION] | assistant status ID | assistant stop ID | assistant console
 acc [flags] service ACTION [flags]
   list | create | get | deploy | restart | stop | rollback | logs | exec | config | usage | operation
@@ -179,7 +184,7 @@ func runStandalone(args []string, in io.Reader, out, diagnostic io.Writer) error
 	}
 	switch args[0] {
 	case "proxy":
-		return runProxy(args[1:], out, diagnostic)
+		return dispatchProxy(args[1:], out, diagnostic)
 	case "onboarding", "skills":
 		return setupAgent(args, in, out, diagnostic)
 	case "version":
@@ -199,8 +204,18 @@ func runStandalone(args []string, in io.Reader, out, diagnostic io.Writer) error
 		return runStandaloneAPI(args[1:], "GET", "/v1/usage", nil, out)
 	case "preview":
 		return runPreview(args[1:], out)
+	case "dev":
+		devArgs := args[1:]
+		if len(devArgs) == 0 || (devArgs[0] != "status" && devArgs[0] != "stop" && devArgs[0] != "operation" && devArgs[0] != "start") {
+			devArgs = append([]string{"start"}, devArgs...)
+		}
+		return runPreview(devArgs, out)
+	case "offload":
+		return runOffload(args[1:], out)
 	case "sandbox":
 		return runSandbox(args[1:], out)
+	case "session":
+		return runSession(args[1:], out)
 	case "assistant":
 		return runAssistant(args[1:], in, out)
 	case "skill":
@@ -478,6 +493,100 @@ func runSandbox(args []string, out io.Writer) error {
 		}
 	default:
 		return errors.New("unknown sandbox command. Run acc --help")
+	}
+	return c.stream(method, path, body, out)
+}
+
+func runSession(args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("usage: acc session list|create|attach|stop|sleep|wake ID")
+	}
+	action := args[0]
+	c, rest, err := standaloneClientFromFlags(args[1:], "acc session "+action)
+	if err != nil {
+		return err
+	}
+	var method, path string
+	var body []byte
+	switch action {
+	case "list":
+		if len(rest) != 0 {
+			return errors.New("unexpected arguments")
+		}
+		method = "GET"
+		path = "/v1/agent-sessions"
+	case "create":
+		method = "POST"
+		path = "/v1/agent-sessions"
+		body = []byte("{}")
+		if len(rest) > 1 {
+			return errors.New("session create accepts one JSON object")
+		}
+		if len(rest) == 1 {
+			body = []byte(rest[0])
+		}
+	case "attach", "stop", "sleep", "wake":
+		if len(rest) != 1 || rest[0] == "" || strings.ContainsAny(rest[0], "/\\?#%") {
+			return errors.New("a safe session id is required")
+		}
+		method = "POST"
+		path = "/v1/agent-sessions/" + rest[0] + "/" + action
+	default:
+		return errors.New("unknown session command")
+	}
+	return c.stream(method, path, body, out)
+}
+
+func dispatchProxy(args []string, out, diagnostic io.Writer) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "start", "status", "stop", "detach", "handoff", "browser":
+			return runProxy(args, out, diagnostic)
+		}
+	}
+	return runRemoteProxy(args, out)
+}
+
+func runRemoteProxy(args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("usage: acc proxy get|enable|disable|test")
+	}
+	action := args[0]
+	c, rest, err := standaloneClientFromFlags(args[1:], "acc proxy "+action)
+	if err != nil {
+		return err
+	}
+	var method, path string
+	var body []byte
+	switch action {
+	case "get", "status":
+		if len(rest) != 0 {
+			return errors.New("unexpected arguments")
+		}
+		method = "GET"
+		path = "/v1/me/proxy"
+	case "enable":
+		if len(rest) != 1 {
+			return errors.New("proxy enable requires a safe device label")
+		}
+		method = "PUT"
+		path = "/v1/me/proxy"
+		body = []byte(`{"mode":"personal_pc_proxy","device_label":"` + strings.ReplaceAll(rest[0], `"`, `_`) + `"}`)
+	case "disable":
+		if len(rest) != 0 {
+			return errors.New("unexpected arguments")
+		}
+		method = "PUT"
+		path = "/v1/me/proxy"
+		body = []byte(`{"mode":"off","device_label":""}`)
+	case "test":
+		if len(rest) != 0 {
+			return errors.New("unexpected arguments")
+		}
+		method = "POST"
+		path = "/v1/me/proxy/test"
+	default:
+		return errors.New("unknown proxy command")
 	}
 	return c.stream(method, path, body, out)
 }
